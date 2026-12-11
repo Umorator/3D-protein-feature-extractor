@@ -1,0 +1,11 @@
+# Data and bulk assets are reproducible — download/run locally instead of committing
+data/
+results/
+results_full/
+results_survey/structures/
+results_survey/embeddings/
+results_survey/rcc/
+*.egg-info/
+__pycache__/
+.pytest_cache/
+*.pyc

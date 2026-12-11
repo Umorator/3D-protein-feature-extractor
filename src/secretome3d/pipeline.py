@@ -1,0 +1,122 @@
+"""End-to-end pipeline orchestration."""
+
+from __future__ import annotations
+
+import random
+from pathlib import Path
+
+import pandas as pd
+
+from .descriptors import compute_descriptors
+from .localization import label_proteome
+from .proteome import parse_fasta
+from .secretion import filter_secreted
+from .structures import StructureProvider, get_default_provider
+
+
+def run_pipeline(
+    fasta_path: str,
+    out_dir: str,
+    provider: StructureProvider | None = None,
+    max_proteins: int | None = None,
+    include_tat: bool = True,
+    label: str = "proteome",
+) -> pd.DataFrame:
+    """Run: proteome -> secretion filter -> structures -> descriptors.
+
+    Returns a DataFrame with one row per processed protein. Structure files
+    are cached under ``out_dir/structures``; results are written to
+    ``out_dir/descriptors_<label>.csv``.
+    """
+    out = Path(out_dir)
+    struct_dir = out / "structures"
+    provider = provider or get_default_provider()
+
+    records = parse_fasta(fasta_path)
+    hits = filter_secreted(records, include_tat=include_tat)
+    if max_proteins is not None:
+        hits = hits[:max_proteins]
+
+    rows: list[dict] = []
+    for hit in hits:
+        row = {
+            "protein_id": hit.record_id,
+            "accession": hit.accession,
+            "sp_type": hit.sp_type,
+            "structure_source": None,
+            "status": "skipped_no_accession",
+        }
+        if hit.accession:
+            pdb_path = provider.fetch(hit.accession, struct_dir)
+            if pdb_path is not None:
+                try:
+                    desc = compute_descriptors(pdb_path)
+                    row.update(desc.as_dict())
+                    row["structure_source"] = "AlphaFoldDB"
+                    row["status"] = "ok"
+                except Exception as exc:  # noqa: BLE001
+                    row["status"] = f"descriptor_error: {exc}"
+            else:
+                row["status"] = "no_structure_in_afdb"
+        rows.append(row)
+
+    df = pd.DataFrame(rows)
+    out.mkdir(parents=True, exist_ok=True)
+    df.to_csv(out / f"descriptors_{label}.csv", index=False)
+    return df
+
+
+def run_survey(
+    fasta_path: str,
+    out_dir: str,
+    provider: StructureProvider | None = None,
+    per_class: int = 300,
+    seed: int = 42,
+    label: str = "proteome",
+) -> pd.DataFrame:
+    """Compare localization classes: secreted vs membrane vs cytoplasmic.
+
+    Classifies every proteome entry, samples up to ``per_class`` proteins per
+    class (secreted proteins are kept in full if fewer than the cap), fetches
+    structures, and computes descriptors. Returns a DataFrame with a
+    ``localization`` column; results are written to
+    ``out_dir/survey_<label>.csv``.
+    """
+    out = Path(out_dir)
+    struct_dir = out / "structures"
+    provider = provider or get_default_provider()
+    rng = random.Random(seed)
+
+    classes = label_proteome(parse_fasta(fasta_path))
+    sampled: list[tuple[str, object]] = []
+    for cls, recs in classes.items():
+        recs = [r for r in recs if r.accession]  # need AFDB mapping
+        if cls == "secreted" or len(recs) <= per_class:
+            pick = recs
+        else:
+            pick = rng.sample(recs, per_class)
+        sampled.extend((cls, r) for r in pick)
+
+    counts = {c: len(r) for c, r in classes.items()}
+    print(f"Class sizes (full proteome): {counts}")
+
+    rows: list[dict] = []
+    for cls, rec in sampled:
+        row = {"protein_id": rec.record_id, "accession": rec.accession,
+               "localization": cls, "status": "skipped"}
+        pdb_path = provider.fetch(rec.accession, struct_dir)
+        if pdb_path is not None:
+            try:
+                desc = compute_descriptors(pdb_path)
+                row.update(desc.as_dict())
+                row["status"] = "ok"
+            except Exception as exc:  # noqa: BLE001
+                row["status"] = f"descriptor_error: {exc}"
+        else:
+            row["status"] = "no_structure_in_afdb"
+        rows.append(row)
+
+    df = pd.DataFrame(rows)
+    out.mkdir(parents=True, exist_ok=True)
+    df.to_csv(out / f"survey_{label}.csv", index=False)
+    return df
