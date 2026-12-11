@@ -59,12 +59,16 @@ table"""))
 cells.append(MD("""## 2. Survey — structural descriptors per localization class
 
 The survey sampled up to 300 proteins per class per host (all annotated
-proteins when fewer), fetched their AlphaFold DB structures and computed 20
-hand-crafted 3D descriptors. Medians of the descriptors that separate the
-classes best:"""))
+proteins when fewer), fetched their AlphaFold DB structures and computed the
+20 hand-crafted 3D descriptors **twice**: on the full protein and restricted
+to the first 50 residues (`n50_` block — the ~30 aa average signal peptide
+plus 20 aa of the mature N-terminus; surface values keep the full-structure
+SASA context). Medians of the descriptors that separate the classes best:"""))
 
 cells.append(CODE("""KEY = ["surface_hydrophobic_frac", "largest_hydrophobic_patch_frac",
-       "surface_charged_frac", "nterm_sasa", "relative_contact_order"]
+       "surface_charged_frac", "nterm_sasa", "relative_contact_order",
+       "n50_surface_hydrophobic_frac", "n50_sasa_per_residue",
+       "n50_surface_charged_frac", "n50_relative_contact_order"]
 
 frames = []
 for org in ORGS:
@@ -115,20 +119,35 @@ print(imp.sort_values("importance", ascending=False)
         .head(15)[["feature", "source", "importance"]].round(4).to_string(index=False))
 show_image(SURVEY / "representations_importance.png", width=6)"""))
 
+cells.append(MD("""## 4b. ESM-IF1 layer analysis
+
+Mean-pooled embeddings captured at **every encoder hidden state** (state 0 =
+pre-layer GVP embedding, states 1–4 = the four encoder layers). Layer-wise
+probing of protein LMs often shows intermediate layers carry more
+task-relevant signal than the final one — cf. ESM-2 layer 24 outperforming
+the final layer for signal-peptide prediction in SPrank. Same benchmark per
+layer:"""))
+
+cells.append(CODE("""layer_metrics = pd.read_csv(SURVEY / "representations_layers_metrics.csv")
+layer_metrics.round(4)"""))
+
+cells.append(CODE("""show_image(SURVEY / "esmif1_layers_umap.png", width=14)"""))
+
 cells.append(MD("""## 5. Ready-to-use localization classifier
 
-Gradient-boosted trees on the 20 manual descriptors, 5-fold stratified CV
-(recomputed here from the committed survey CSVs). The trained model is
-committed at `models/localization_gbc.joblib`:
+Gradient-boosted trees on the 40 manual descriptors (full-protein +
+N-terminal 50 aa block), 5-fold stratified CV (recomputed here from the
+committed survey CSVs). The trained model is committed at
+`models/localization_gbc.joblib`:
 `python predict_localization.py path/to/structure.pdb`"""))
 
-cells.append(CODE("""from train_classifier import FEATURES
+cells.append(CODE("""from train_classifier import ALL_FEATURES
 from sklearn.ensemble import GradientBoostingClassifier
 from sklearn.metrics import classification_report, confusion_matrix
 from sklearn.model_selection import StratifiedKFold, cross_val_predict
 
-df = survey.dropna(subset=FEATURES)
-X = df[FEATURES].to_numpy()
+df = survey.dropna(subset=ALL_FEATURES)
+X = df[ALL_FEATURES].to_numpy()
 y = df["localization"].to_numpy()
 print(f"Dataset: {len(df)} proteins | {pd.Series(y).value_counts().to_dict()}")
 

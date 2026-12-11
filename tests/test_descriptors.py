@@ -71,6 +71,37 @@ def test_compute_descriptors_end_to_end(tmp_path):
     assert d.compactness > 0
 
 
+def test_compute_nterm_descriptors_prefix_and_cap(tmp_path):
+    # 60-residue chain: n50_* features describe only the first 50
+    import math
+
+    coords = [(10.0 * math.cos(i), 10.0 * math.sin(i), 2.0 * i)
+              for i in range(60)]
+    seq = list(range(1, 61))
+    path = _write_pdb(tmp_path, coords, seq, [90.0] * 60)
+    from secretome3d.descriptors import compute_nterm_descriptors
+
+    d = compute_descriptors(path)
+    n = compute_nterm_descriptors(path)
+    assert n["n50_n_residues"] == 50
+    assert len(n) == len(d.as_dict())
+    assert all(k.startswith("n50_") for k in n)
+    assert 0 < n["n50_sasa_total"] < d.sasa_total
+
+
+def test_compute_nterm_descriptors_short_protein(tmp_path):
+    # Protein shorter than 50 aa: subset falls back to the whole chain
+    coords = [(0, 0, 0), (3.8, 0, 0), (7.6, 0, 0), (0, 30, 0), (3.8, 30, 0)]
+    seq = list(range(1, 6))
+    path = _write_pdb(tmp_path, coords, seq)
+    from secretome3d.descriptors import compute_nterm_descriptors
+
+    n = compute_nterm_descriptors(path)
+    assert n["n50_n_residues"] == 5
+    d = compute_descriptors(path)
+    assert np.isclose(n["n50_radius_of_gyration"], d.radius_of_gyration)
+
+
 def test_signal_peptide_classification():
     # Classic Sec SP: N-positive + long hydrophobic run + small residues after
     seq = "MKKLVAVAILAAVGLLAGTATA" + "D" * 50

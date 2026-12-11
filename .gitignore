@@ -9,3 +9,4 @@ results_survey/rcc/
 __pycache__/
 .pytest_cache/
 *.pyc
+results_survey/embeddings_layers/

@@ -149,16 +149,28 @@ def radius_of_gyration(coords: np.ndarray) -> float:
     return float(np.sqrt(((coords - centroid) ** 2).sum(axis=1).mean()))
 
 
-def compute_descriptors(
-    pdb_path: str | Path,
-    contact_cutoff: float = 8.0,
-    min_seq_sep: int = 3,
-    lro_min_sep: int = 27,
-    nterm_window: int = 15,
-    n_sasa_points: int = 92,
-) -> Descriptors:
-    """Compute all descriptors for one PDB file."""
-    coords, seq_idx, bfac = parse_ca_coords(pdb_path)
+def _sasa_arrays(
+    pdb_path: str | Path, n_sasa_points: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Per-residue absolute SASA, relative SASA, and 1-letter codes."""
+    atoms = parse_atoms(pdb_path)
+    atom_sasa = shrake_rupley(atoms, n_points=n_sasa_points)
+    res = residue_sasa(atoms, atom_sasa)
+    return res["sasa"], res["rel_sasa"], res["aa1"]
+
+
+def _describe(
+    coords: np.ndarray,
+    seq_idx: np.ndarray,
+    bfac: np.ndarray,
+    rel: np.ndarray,
+    aa1: np.ndarray,
+    contact_cutoff: float,
+    min_seq_sep: int,
+    lro_min_sep: int,
+    nterm_window: int,
+) -> dict:
+    """Compute all descriptors from CA coords + per-residue relative SASA."""
     L = len(coords)
 
     pairs = contact_pairs(coords, seq_idx, contact_cutoff, min_seq_sep)
@@ -178,13 +190,6 @@ def compute_descriptors(
     nterm_exposure = float(
         np.linalg.norm(nterm - centroid, axis=1).mean() / rg
     ) if rg > 0 else float("nan")
-
-    # --- Surface descriptors (SASA) ---
-    atoms = parse_atoms(pdb_path)
-    atom_sasa = shrake_rupley(atoms, n_points=n_sasa_points)
-    res = residue_sasa(atoms, atom_sasa)
-    aa1 = res["aa1"]
-    rel = res["rel_sasa"]
 
     surface = rel > 0.25
     n_surface = int(surface.sum())
@@ -247,31 +252,76 @@ def compute_descriptors(
 
     contact_density = float(2.0 * n_contacts / L)
 
-    # Charge dipole of the fold (K/R = +1, D/E = -1), normalized by Rg
+    # Charge dipole of the fold (K/R = +1, D/E = -1 at CA positions)
     charges = np.array([1.0 if a in "KR" else (-1.0 if a in "DE" else 0.0) for a in aa1])
     dipole = np.abs((charges[:, None] * centered).sum(axis=0))
     dipole_moment = float(np.linalg.norm(dipole) / rg) if rg > 0 else float("nan")
 
-    return Descriptors(
-        n_residues=L,
-        mean_plddt=float(bfac.mean()),
-        relative_contact_order=rco,
-        absolute_contact_order=aco,
-        long_range_order=lro,
-        radius_of_gyration=rg,
-        compactness=compactness,
-        nterm_exposure=nterm_exposure,
-        sasa_total=float(res["sasa"].sum()),
-        sasa_per_residue=float(res["sasa"].mean()),
-        surface_hydrophobic_frac=surface_hydrophobic,
-        surface_charged_frac=surface_charged,
-        buried_hydrophobic_frac=buried_hydrophobic,
-        largest_hydrophobic_patch_frac=largest_hydrophobic_patch_frac,
-        nterm_sasa=nterm_sasa,
-        surface_roughness=surface_roughness,
-        asphericity=asphericity,
-        acylindricity=acylindricity,
-        shape_anisotropy=shape_anisotropy,
-        contact_density=contact_density,
-        dipole_moment=dipole_moment,
-    )
+    return {
+        "n_residues": L,
+        "mean_plddt": float(bfac.mean()),
+        "relative_contact_order": rco,
+        "absolute_contact_order": aco,
+        "long_range_order": lro,
+        "radius_of_gyration": rg,
+        "compactness": compactness,
+        "nterm_exposure": nterm_exposure,
+        "sasa_total": None,  # filled by caller (needs absolute SASA)
+        "sasa_per_residue": None,
+        "surface_hydrophobic_frac": surface_hydrophobic,
+        "surface_charged_frac": surface_charged,
+        "buried_hydrophobic_frac": buried_hydrophobic,
+        "largest_hydrophobic_patch_frac": largest_hydrophobic_patch_frac,
+        "nterm_sasa": nterm_sasa,
+        "surface_roughness": surface_roughness,
+        "asphericity": asphericity,
+        "acylindricity": acylindricity,
+        "shape_anisotropy": shape_anisotropy,
+        "contact_density": contact_density,
+        "dipole_moment": dipole_moment,
+    }
+
+
+def compute_descriptors(
+    pdb_path: str | Path,
+    contact_cutoff: float = 8.0,
+    min_seq_sep: int = 3,
+    lro_min_sep: int = 27,
+    nterm_window: int = 15,
+    n_sasa_points: int = 92,
+) -> Descriptors:
+    """Compute all descriptors for one PDB file."""
+    coords, seq_idx, bfac = parse_ca_coords(pdb_path)
+    sasa, rel, aa1 = _sasa_arrays(pdb_path, n_sasa_points)
+    d = _describe(coords, seq_idx, bfac, rel, aa1,
+                  contact_cutoff, min_seq_sep, lro_min_sep, nterm_window)
+    d["sasa_total"] = float(sasa.sum())
+    d["sasa_per_residue"] = float(sasa.mean())
+    return Descriptors(**d)
+
+
+def compute_nterm_descriptors(
+    pdb_path: str | Path,
+    n_residues: int = 50,
+    contact_cutoff: float = 8.0,
+    min_seq_sep: int = 3,
+    lro_min_sep: int = 27,
+    nterm_window: int = 15,
+    n_sasa_points: int = 92,
+) -> dict:
+    """Same descriptor set restricted to the first ``n_residues`` residues.
+
+    Geometry/topology use the truncated Cα trace; surface values use the
+    **full-structure** SASA, so burial/exposure is judged in the context of
+    the whole fold (the N-terminus sits in the folded protein, not alone).
+    ``n_residues=50`` covers the average signal peptide (~30 aa) plus ~20 aa
+    of the mature N-terminus. Returns a flat dict with ``n50_`` prefixes.
+    """
+    coords, seq_idx, bfac = parse_ca_coords(pdb_path)
+    sasa, rel, aa1 = _sasa_arrays(pdb_path, n_sasa_points)
+    k = min(n_residues, len(coords))
+    d = _describe(coords[:k], seq_idx[:k], bfac[:k], rel[:k], aa1[:k],
+                  contact_cutoff, min_seq_sep, lro_min_sep, nterm_window)
+    d["sasa_total"] = float(sasa[:k].sum())
+    d["sasa_per_residue"] = float(sasa[:k].mean())
+    return {f"n{n_residues}_{key}": v for key, v in d.items()}

@@ -80,6 +80,38 @@ def embed_pdb(model, pdb_path: str | Path, device: str = "cpu") -> np.ndarray:
     return reps.mean(dim=0).cpu().numpy()
 
 
+def embed_pdb_all_layers(
+    model, pdb_path: str | Path, device: str = "cpu"
+) -> np.ndarray:
+    """Mean-pooled 512-d embedding per encoder hidden state.
+
+    Returns an array of shape (n_states, 512): state 0 is the pre-layer
+    embedding (GVP features after the input projection), states 1..N are the
+    outputs of each encoder layer, and the last state equals the final-layer
+    embedding returned by :func:`embed_pdb`. Intermediate layers sometimes
+    carry more task-relevant signal than the final one (cf. layer-wise
+    analyses in protein LMs, e.g. ESM-2 layer 24 outperforming the final
+    layer for signal-peptide prediction in SPrank).
+    """
+    import biotite.structure.io.pdb as biotite_pdb  # noqa: PLC0415
+    import esm  # noqa: PLC0415
+    import torch  # noqa: PLC0415
+
+    structure = biotite_pdb.PDBFile.read(str(pdb_path)).get_structure(model=1)
+    coords, _ = esm.inverse_folding.util.extract_coords_from_structure(structure)
+
+    coords_t = torch.from_numpy(coords).float()[None].to(device)
+    confidence = torch.ones(coords_t.shape[:2], device=device)
+    padding_mask = torch.zeros(coords_t.shape[:2], dtype=torch.bool, device=device)
+
+    with torch.no_grad():
+        encoder_out = model.encoder(
+            coords_t, padding_mask, confidence, return_all_hiddens=True
+        )
+    states = encoder_out["encoder_states"]  # list of (L, B, 512)
+    return np.stack([s[:, 0, :].mean(dim=0).cpu().numpy() for s in states])
+
+
 def embed_directory(
     struct_dir: str | Path,
     out_dir: str | Path,

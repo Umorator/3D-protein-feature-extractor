@@ -69,27 +69,33 @@ experimental coverage — it is a classic model organism.
 
 ## Localization classifier (ready to use)
 
-A gradient-boosted classifier trained on the 20 structural descriptors predicts
-secreted / membrane / cytoplasmic localization from a PDB file:
+A gradient-boosted classifier trained on the 40 structural descriptors —
+the full-protein set plus the same set restricted to the first 50 residues
+(`n50_` block, see below) — predicts secreted / membrane / cytoplasmic
+localization from a PDB file:
 
 ```bash
 python train_classifier.py                          # train + 5-fold CV report
 python predict_localization.py path/to/structure.pdb
 ```
 
-5-fold stratified cross-validation on 2,510 UniProt-annotated proteins
-(membrane 900 / cytoplasmic 898 / secreted 712) across the three hosts:
+5-fold stratified cross-validation on 2,462 UniProt-annotated proteins
+(membrane 882 / cytoplasmic 878 / secreted 702) across the three hosts:
 
 | Class | Precision | Recall | F1 |
 |---|---|---|---|
-| Secreted | 0.78 | 0.74 | 0.76 |
-| Membrane | 0.80 | 0.71 | 0.75 |
-| Cytoplasmic | 0.79 | 0.90 | 0.84 |
-| **Accuracy** | | | **0.79** |
+| Secreted | 0.80 | 0.78 | 0.79 |
+| Membrane | 0.82 | 0.71 | 0.76 |
+| Cytoplasmic | 0.80 | 0.92 | 0.86 |
+| **Accuracy** | | | **0.81** |
 
-Top features: `surface_hydrophobic_frac`, `nterm_sasa`,
-`largest_hydrophobic_patch_frac`, `surface_charged_frac`, `nterm_exposure` —
-the interpretable surface-chemistry descriptors dominate.
+Top features: `n50_surface_hydrophobic_frac` — the hydrophobic surface
+fraction of the N-terminal 50 aa in the full fold — is the single most
+important feature (0.284), followed by its full-protein counterpart (0.198),
+`nterm_sasa`, `n50_compactness` and `n50_largest_hydrophobic_patch_frac`.
+Four of the top six features come from the N-terminal block: how the signal
+peptide region sits on the surface of the mature fold carries most of the
+localization signal.
 
 Observed on the UniProt-annotated proteins with structures:
 
@@ -110,38 +116,60 @@ per protein. `cluster_embeddings.py` runs the same UMAP + k-means analysis.
 
 ## Representation comparison (manual vs RCC vs ESM-IF1)
 
-`compare_representations.py` aligns the three feature blocks on the annotated
-subset (2,510 proteins) and evaluates each one, plus combinations, with UMAP,
+`compare_representations.py` aligns the feature blocks on the annotated
+subset (2,462 proteins) and evaluates each one, plus combinations, with UMAP,
 silhouette, and a gradient-boosted classifier under 5-fold stratified CV:
 
 | Representation | Dims | Silhouette | CV accuracy | Macro F1 |
 |---|---|---|---|---|
-| Manual descriptors | 20 | 0.064 | 0.788 | 0.783 |
-| RCCs | 26 | −0.003 | 0.658 | 0.656 |
-| ESM-IF1 embeddings | 512 | 0.009 | 0.778 | 0.776 |
-| Manual + RCC | 46 | 0.031 | 0.797 | 0.793 |
-| Combined | 558 | 0.011 | **0.808** | **0.804** |
+| Manual descriptors (full protein) | 20 | 0.066 | 0.781 | 0.777 |
+| Manual descriptors (N-term 50 aa) | 20 | 0.071 | 0.754 | 0.752 |
+| Manual full + N-term 50 | 40 | 0.075 | 0.807 | 0.804 |
+| RCCs | 26 | −0.002 | 0.660 | 0.658 |
+| ESM-IF1 embeddings (final layer) | 512 | 0.008 | 0.781 | 0.779 |
+| Manual + RCC | 66 | 0.067 | 0.811 | 0.808 |
+| Combined | 578 | 0.018 | **0.826** | **0.823** |
 
 Figures: `representations_umap.png` (one UMAP per representation, colored by
 UniProt class) and `representations_importance.png`.
 
-Feature importance of the combined model, grouped by source: **manual 52%,
-ESM-IF1 45%, RCC 3%**. The top individual features are
-`surface_hydrophobic_frac` (0.133), `largest_hydrophobic_patch_frac` (0.126)
-and `nterm_sasa` (0.091); `rcc_5` (the class of 5 consecutive residues in a
-contact clique) is the highest-ranked RCC at #7. Takeaways:
+Feature importance of the combined model, grouped by source: **N-term 50
+block 42%, ESM-IF1 35%, full-protein manual 22%, RCC 1.5%**. The top
+individual feature is `n50_surface_hydrophobic_frac` (0.261) — the
+hydrophobic surface fraction of the first 50 residues in the context of the
+whole fold — followed by its full-protein counterpart (0.148). The
+N-terminal block alone (0.754) nearly matches the full-protein block (0.781)
+at equal dimensionality, and the combination is clearly better than either:
+the signal-peptide region's placement in the mature fold carries most of the
+localization signal.
 
-- Hand-crafted surface descriptors are the strongest *interpretable* signal;
-  ESM-IF1 embeddings contribute complementary fold information and push the
-  combined model to 0.808 accuracy.
-- RCCs alone carry moderate signal (0.658 accuracy with only 26 dimensions)
-  and add a small orthogonal contribution — but most of their information is
-  redundant with the manual descriptors.
-- Unsupervised (k=3) silhouettes tell the same story: 0.18 for descriptors,
-  0.25 for ESM-IF1 embeddings. The membrane-vs-soluble axis is the dominant
-  structure in all representations; secreted vs cytoplasmic remain harder to
-  separate, which matches the biology (translocation happens unfolded, so
-  their mature folds look alike).
+## ESM-IF1 layer analysis
+
+Layer-wise probing of protein LMs often finds intermediate layers more
+informative than the final one (e.g. ESM-2 layer 24 for signal-peptide
+prediction in SPrank). We capture every encoder hidden state of ESM-IF1
+(mean-pooled, 512-d each: state 0 = pre-layer GVP embedding, states 1–8 =
+the eight encoder layers) and run the same benchmark per layer
+(`representations_layers_metrics.csv`, `esmif1_layers_umap.png`):
+
+| Layer | Silhouette | CV accuracy | Macro F1 |
+|---|---|---|---|
+| 0 (pre-layer) | 0.016 | 0.775 | 0.774 |
+| 1 | 0.013 | 0.762 | 0.761 |
+| 2 | 0.016 | 0.780 | 0.778 |
+| 3 | 0.016 | 0.785 | 0.783 |
+| 4 | 0.016 | 0.788 | 0.786 |
+| 5 | 0.012 | 0.786 | 0.783 |
+| 6 | 0.006 | 0.785 | 0.783 |
+| 7 | 0.004 | **0.789** | **0.788** |
+| 8 (final) | 0.006 | 0.785 | 0.783 |
+
+The pattern is milder than in ESM-2 but goes the same way: the worst layer
+is the second (0.762), performance then increases with depth and peaks at
+the **second-to-last layer (7: 0.789)** rather than the final one. For this
+topology-classification task all ESM-IF1 layers are nearly equivalent
+(±0.03 accuracy), so the default final-layer embedding is fine in practice —
+but the second-to-last layer is a free, tiny gain if one wants to squeeze it.
 
 ## Refinement (OpenMM / AMBER14)
 
@@ -213,7 +241,7 @@ blocks, aligned per accession and usable independently or concatenated:
 
 | Block | Dims | Source | What it encodes |
 |---|---|---|---|
-| Manual descriptors | 20 | `descriptors.py` + `sasa.py` (pure numpy) | Global geometry (Rg, compactness, gyration-tensor shape), topology (contact order/density), surface chemistry (SASA, hydrophobic/charged surface fractions, hydrophobic patches), N-terminal exposure |
+| Manual descriptors | 20 ×2 | `descriptors.py` + `sasa.py` (pure numpy) | Global geometry (Rg, compactness, gyration-tensor shape), topology (contact order/density), surface chemistry (SASA, hydrophobic/charged surface fractions, hydrophobic patches), N-terminal exposure. Computed on the **full protein** and again restricted to the **first 50 residues** (`n50_` block: ~30 aa average signal peptide + 20 aa of the mature N-terminus; surface values keep the full-structure SASA so burial is judged in the context of the whole fold) |
 | RCCs | 26 | `rcc.py` (pure numpy, Tomita clique enumeration) | Residue Cluster Classes — local structural motifs from the Cα contact graph (Corral-Corral, Chávez & Del Rio, *Comput. Biol. Chem.* 2015, doi:10.1016/j.compbiolchem.2015.07.010; enumeration and class counts per Smole et al., *Entropy* 2020, 22(4):472): all *maximal* cliques of sizes 3–6, classified by their sequence-adjacency run pattern into the 26 possible classes (integer partitions of 3, 4, 5, 6), e.g. `[2,2]` = two contacting sequence-adjacent pairs, `[3]` = three consecutive residues in a contact triangle. Stored as normalized frequencies |
 | ESM-IF1 embeddings | 512 | `embeddings.py` (torch + fair-esm) | Mean-pooled encoder output of the ESM-IF1 inverse-folding GVP-GNN over backbone geometry — learned fold representation without hand-crafted assumptions |
 

@@ -34,6 +34,13 @@ FEATURES = [
     "shape_anisotropy", "contact_density", "dipole_moment",
 ]
 
+# Same descriptor set computed on the first 50 residues (~30 aa average
+# signal peptide + 20 aa of the mature N-terminus), with n50_ prefixes.
+N50_FEATURES = [f"n50_{f}" for f in FEATURES]
+
+# Full feature vector used by the classifier: full-protein + N-term block.
+ALL_FEATURES = FEATURES + N50_FEATURES
+
 
 def load_dataset() -> tuple[pd.DataFrame, np.ndarray, np.ndarray]:
     frames = []
@@ -46,8 +53,8 @@ def load_dataset() -> tuple[pd.DataFrame, np.ndarray, np.ndarray]:
         df["true_class"] = df["accession"].map(labels)
         frames.append(df)
     df = pd.concat(frames, ignore_index=True).dropna(subset=["true_class"])
-    df = df.dropna(subset=FEATURES)
-    X = df[FEATURES].to_numpy()
+    df = df.dropna(subset=ALL_FEATURES)
+    X = df[ALL_FEATURES].to_numpy()
     y = df["true_class"].to_numpy()
     return df, X, y
 
@@ -58,7 +65,7 @@ def main() -> None:
     from sklearn.metrics import classification_report, confusion_matrix
 
     df, X, y = load_dataset()
-    print(f"Dataset: {len(df)} proteins | features: {len(FEATURES)}")
+    print(f"Dataset: {len(df)} proteins | features: {len(ALL_FEATURES)}")
     print(pd.Series(y).value_counts().to_dict())
 
     clf = GradientBoostingClassifier(random_state=42)
@@ -73,13 +80,13 @@ def main() -> None:
                        index=labels, columns=labels))
 
     clf.fit(X, y)
-    importances = pd.Series(clf.feature_importances_, index=FEATURES) \
+    importances = pd.Series(clf.feature_importances_, index=ALL_FEATURES) \
         .sort_values(ascending=False)
     print("\nTop feature importances:")
     print(importances.head(8).round(3).to_string())
 
     MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
-    joblib.dump({"model": clf, "features": FEATURES}, MODEL_PATH)
+    joblib.dump({"model": clf, "features": ALL_FEATURES}, MODEL_PATH)
     print(f"\nModel saved to {MODEL_PATH}")
     print("Use it with: python predict_localization.py <structure.pdb>")
 

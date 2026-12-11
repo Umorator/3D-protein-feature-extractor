@@ -37,8 +37,10 @@ DATA = BASE / "data"
 SURVEY = BASE / "results_survey"
 EMB_DIR = SURVEY / "embeddings"
 RCC_DIR = SURVEY / "rcc"
+LAYER_DIR = SURVEY / "embeddings_layers"
 
 from train_classifier import FEATURES as MANUAL_FEATURES  # noqa: E402
+from train_classifier import N50_FEATURES  # noqa: E402
 
 CLASSES = ["secreted", "membrane", "cytoplasmic"]
 COLORS = {"secreted": "#4C9BE0", "membrane": "#E0744C", "cytoplasmic": "#8CB369"}
@@ -56,21 +58,27 @@ def load_aligned() -> pd.DataFrame:
         df["true_class"] = df["accession"].map(labels)
         frames.append(df)
     df = pd.concat(frames, ignore_index=True).dropna(subset=["true_class"])
-    df = df.dropna(subset=MANUAL_FEATURES)
+    df = df.dropna(subset=MANUAL_FEATURES + N50_FEATURES)
 
-    emb, rcc = {}, {}
+    emb, rcc, lay = {}, {}, {}
     for acc in df["accession"]:
         e, r = EMB_DIR / f"{acc}.npy", RCC_DIR / f"{acc}.npy"
+        l = LAYER_DIR / f"{acc}.npy"
         if e.exists():
             emb[acc] = np.load(e)
         if r.exists():
             rcc[acc] = np.load(r)
+        if l.exists():
+            lay[acc] = np.load(l)
     df = df[df["accession"].isin(emb) & df["accession"].isin(rcc)].copy()
 
     df["emb_vec"] = df["accession"].map(emb)
     df["rcc_vec"] = df["accession"].map(rcc)
+    df["layer_vec"] = df["accession"].map(lay)
+    n_layers = int(df["layer_vec"].notna().sum())
     print(f"Aligned dataset: {len(df)} proteins "
-          f"({df['true_class'].value_counts().to_dict()})")
+          f"({df['true_class'].value_counts().to_dict()}); "
+          f"{n_layers} with per-layer embeddings")
     return df
 
 
@@ -78,10 +86,14 @@ def block_matrix(df: pd.DataFrame, blocks: list[str]) -> tuple[np.ndarray, list[
     """Build X and (feature names, source labels) from selected blocks."""
     mats, names, sources = [], [], []
     for b in blocks:
-        if b == "manual":
+        if b == "manual_full":
             mats.append(df[MANUAL_FEATURES].to_numpy())
             names += MANUAL_FEATURES
-            sources += ["manual"] * len(MANUAL_FEATURES)
+            sources += ["manual_full"] * len(MANUAL_FEATURES)
+        elif b == "manual_n50":
+            mats.append(df[N50_FEATURES].to_numpy())
+            names += N50_FEATURES
+            sources += ["manual_n50"] * len(N50_FEATURES)
         elif b == "rcc":
             mats.append(np.stack(df["rcc_vec"].to_numpy()))
             names += RCC_NAMES
@@ -121,11 +133,13 @@ def main() -> None:
     y = df["true_class"].to_numpy()
 
     reps = {
-        "manual (20)": ["manual"],
+        "manual_full (20)": ["manual_full"],
+        "manual_n50 (20)": ["manual_n50"],
+        "manual full+n50 (40)": ["manual_full", "manual_n50"],
         "RCC (26)": ["rcc"],
-        "ESM-IF1 (512)": ["esmif1"],
-        "manual+RCC (46)": ["manual", "rcc"],
-        "combined (558)": ["manual", "rcc", "esmif1"],
+        "ESM-IF1 final (512)": ["esmif1"],
+        "manual+RCC (66)": ["manual_full", "manual_n50", "rcc"],
+        "combined (578)": ["manual_full", "manual_n50", "rcc", "esmif1"],
     }
 
     rows, coords2d = [], {}
@@ -136,13 +150,53 @@ def main() -> None:
         rows.append({"representation": name, "dims": X.shape[1], **metrics})
         coords2d[name] = umap_2d(X)
 
+    # --- Per-encoder-layer ESM-IF1 evaluation ---
+    layer_df = df[df["layer_vec"].notna()].copy()
+    layer_rows = []
+    if len(layer_df):
+        ly = layer_df["true_class"].to_numpy()
+        n_states = layer_df["layer_vec"].iloc[0].shape[0]
+        layer_coords = {}
+        for i in range(n_states):
+            X = np.stack([v[i] for v in layer_df["layer_vec"]])
+            print(f"evaluating ESM-IF1 layer {i} ...")
+            metrics = eval_rep(X, ly)
+            layer_rows.append({"representation": f"esmif1_layer_{i}",
+                               "dims": 512, **metrics})
+            layer_coords[f"layer {i}"] = umap_2d(X)
+        layers_df = pd.DataFrame(layer_rows)
+        print("\nPer-layer ESM-IF1 metrics:")
+        print(layers_df.round(4).to_string(index=False))
+        layers_df.to_csv(SURVEY / "representations_layers_metrics.csv", index=False)
+
+        ncol = 3
+        nrow = int(np.ceil(len(layer_coords) / ncol))
+        fig, axes = plt.subplots(nrow, ncol, figsize=(15, 4.6 * nrow))
+        axes = np.atleast_1d(axes).ravel()
+        for ax, (name, uv) in zip(axes, layer_coords.items()):
+            for cls in CLASSES:
+                m = ly == cls
+                ax.scatter(uv[m, 0], uv[m, 1], s=6, alpha=0.55,
+                           color=COLORS[cls], label=cls)
+            ax.set_title(f"ESM-IF1 {name}", fontsize=11)
+            ax.set_xticks([]); ax.set_yticks([])
+        for ax in axes[len(layer_coords):]:
+            ax.axis("off")
+        axes[0].legend(loc="lower left", fontsize=8, frameon=False)
+        fig.suptitle("UMAP per ESM-IF1 encoder layer (colored by UniProt class)")
+        fig.tight_layout()
+        fig.savefig(SURVEY / "esmif1_layers_umap.png", dpi=160)
+        print("saved esmif1_layers_umap.png")
+
     metrics_df = pd.DataFrame(rows)
     print("\n", metrics_df.round(4).to_string(index=False))
     metrics_df.to_csv(SURVEY / "representations_metrics.csv", index=False)
 
     # --- UMAP panels ---
-    fig, axes = plt.subplots(2, 3, figsize=(15, 9))
-    axes = axes.ravel()
+    ncol = 3
+    nrow = int(np.ceil(len(reps) / ncol))
+    fig, axes = plt.subplots(nrow, ncol, figsize=(15, 4.6 * nrow))
+    axes = np.atleast_1d(axes).ravel()
     for ax, (name, uv) in zip(axes, coords2d.items()):
         for cls in CLASSES:
             m = y == cls
@@ -153,8 +207,9 @@ def main() -> None:
         sil = metrics_df.loc[metrics_df.representation == name, "silhouette"].iloc[0]
         acc = metrics_df.loc[metrics_df.representation == name, "accuracy"].iloc[0]
         ax.set_xlabel(f"sil={sil:.3f}  acc={acc:.3f}", fontsize=9)
+    for ax in axes[len(coords2d):]:
+        ax.axis("off")
     axes[0].legend(loc="lower left", fontsize=8, frameon=False)
-    axes[len(coords2d)].axis("off")
     fig.suptitle("UMAP per feature representation (colored by UniProt class)")
     fig.tight_layout()
     fig.savefig(SURVEY / "representations_umap.png", dpi=160)
@@ -163,7 +218,8 @@ def main() -> None:
     # --- Combined model: importance by source ---
     from sklearn.ensemble import GradientBoostingClassifier
 
-    X_all, names, sources = block_matrix(df, ["manual", "rcc", "esmif1"])
+    X_all, names, sources = block_matrix(
+        df, ["manual_full", "manual_n50", "rcc", "esmif1"])
     clf = GradientBoostingClassifier(random_state=42).fit(X_all, y)
     imp = pd.DataFrame({"feature": names, "source": sources,
                         "importance": clf.feature_importances_})
@@ -178,8 +234,10 @@ def main() -> None:
 
     fig, ax = plt.subplots(figsize=(6, 4))
     share = by_source / by_source.sum()
+    palette = {"manual_full": "#8CB369", "manual_n50": "#4C9BE0",
+               "rcc": "#E0744C", "esmif1": "#9B72CF"}
     ax.bar(share.index, share.values,
-           color=["#8CB369", "#4C9BE0", "#E0744C"][: len(share)])
+           color=[palette.get(s, "#888888") for s in share.index])
     for i, v in enumerate(share.values):
         ax.text(i, v + 0.01, f"{v:.1%}", ha="center", fontsize=10)
     ax.set_ylabel("Share of total feature importance")

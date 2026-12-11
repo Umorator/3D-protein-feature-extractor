@@ -2,8 +2,9 @@
 
 Usage: python predict_localization.py <structure.pdb>
 
-Computes the 19 structural descriptors from the PDB and predicts
-secreted / membrane / cytoplasmic with the trained classifier.
+Computes the structural descriptors (full-protein + N-terminal 50 aa block)
+from the PDB and predicts secreted / membrane / cytoplasmic with the trained
+classifier.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ import sys
 import joblib
 import numpy as np
 
-from secretome3d.descriptors import compute_descriptors
+from secretome3d.descriptors import compute_descriptors, compute_nterm_descriptors
 from train_classifier import FEATURES, MODEL_PATH
 
 
@@ -27,6 +28,7 @@ def main() -> None:
     clf, features = bundle["model"], bundle["features"]
 
     desc = compute_descriptors(pdb_path).as_dict()
+    desc.update(compute_nterm_descriptors(pdb_path))
     X = np.array([[desc[f] for f in features]])
 
     pred = clf.predict(X)[0]

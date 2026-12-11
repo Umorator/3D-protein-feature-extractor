@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from .descriptors import compute_descriptors
+from .descriptors import compute_descriptors, compute_nterm_descriptors
 from .proteome import parse_fasta
 from .secretion import filter_secreted
 from .structures import StructureProvider, get_default_provider
@@ -117,6 +117,7 @@ def run_survey(
             try:
                 desc = compute_descriptors(pdb_path)
                 row.update(desc.as_dict())
+                row.update(compute_nterm_descriptors(pdb_path))
                 row["status"] = "ok"
             except Exception as exc:  # noqa: BLE001
                 row["status"] = f"descriptor_error: {exc}"
