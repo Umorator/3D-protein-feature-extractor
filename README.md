@@ -3,10 +3,12 @@
 **Proteome → localization filter → 3D structures → structural features**
 (package name: `secretome3d`)
 
-`secretome3d` takes a whole-proteome FASTA file, identifies putatively secreted
-proteins by their N-terminal signal peptides (Sec and Tat routes), fetches their
-AlphaFold-predicted structures, and extracts a set of structural descriptors
-relevant to secretion competence and folding behavior.
+`secretome3d` takes a whole-proteome FASTA file together with its UniProtKB
+(Swiss-Prot) subcellular-location annotations — including the evidence
+information (ECO codes) carried in each annotation — assigns localization
+classes (secreted / membrane / cytoplasmic), fetches the proteins'
+AlphaFold-predicted structures, and extracts a set of structural features
+relevant to localization, secretion competence and folding behavior.
 
 Demo runs for the *Bacillus subtilis* 168, *Escherichia coli* K-12 and
 *Saccharomyces cerevisiae* S288C reference proteomes are included in
@@ -22,43 +24,48 @@ by relative solvent accessibility, rendered and animated with matplotlib.*
 ```bash
 pip install -e ".[dev]"
 
-# Full pipeline on a UniProt proteome FASTA
-secretome3d run --fasta data/bsubtilis.fasta --out results --label bsubtilis
-
-# Demo mode: cap the number of processed proteins
-secretome3d run --fasta data/ecoli.fasta --out results --label ecoli --max 25
-
-# Sec-pathway only (exclude twin-arginine Tat substrates)
-secretome3d run --fasta data/bsubtilis.fasta --out results --label bsubtilis --sec-only
-
 # Localization survey: secreted vs membrane vs cytoplasmic, balanced sampling
-secretome3d survey --fasta data/bsubtilis.fasta --out results_survey --label bsubtilis --per-class 300
+# from UniProtKB annotations (see below for how to get the annotations TSV)
+secretome3d survey --fasta data/bsubtilis.fasta \
+    --annotations data/bsubtilis_annotations.tsv \
+    --out results_survey --label bsubtilis --per-class 300
+
+# Only experimentally-evidenced annotations (ECO:0000269)
+secretome3d survey --fasta data/bsubtilis.fasta \
+    --annotations data/bsubtilis_annotations.tsv \
+    --out results_survey --label bsubtilis --experimental-only
+
 python cluster_localization.py results_survey   # UMAP + k-means + per-class figures
 ```
 
+The annotations TSV is a UniProt export of the reference proteome with the
+fields *Entry*, *Entry Name*, *Subcellular location [CC]* and *Keywords*
+(UniProt REST API, `uniprotkb` stream with `format=tsv&query=(proteome:XXXX)`);
+both reviewed proteomes used here are ~100% Swiss-Prot curated.
+
 ## Localization survey (B. subtilis 168 + E. coli K-12 + S. cerevisiae S288C)
 
-`survey` classifies the whole proteome into secreted / membrane / cytoplasmic
-(`localization.py`: signal peptide detection, then multi-pass TM check — the
-SP-vs-TM-anchor confounder — then single-pass TM), samples balanced classes,
-and computes descriptors. `cluster_localization.py` merges curated UniProt
-subcellular-location annotations (ground truth), benchmarks the heuristic
-against them, and runs UMAP + k-means (UMAP via umap-learn, PCA fallback in
-pure numpy).
+`survey` assigns each proteome entry to secreted / membrane / cytoplasmic
+using the UniProtKB (Swiss-Prot) subcellular-location annotations parsed by
+`annotations.py` (membrane wins over signal peptide, then secreted, then
+cytoplasmic), samples balanced classes, fetches the AlphaFold DB structures
+and computes the descriptors. `cluster_localization.py` runs UMAP + k-means
+(UMAP via umap-learn, PCA fallback in pure numpy) on the result.
 
-Dataset per host (UniProt reviewed proteomes; annotation counts from the
-UniProt subcellular-location + keyword parser in `annotations.py`, heuristic
-class sizes from `localization.py`):
+Dataset per host — how many proteins carry each subcellular-location
+annotation (total annotated, and the subset with experimental evidence,
+ECO:0000269, in parentheses):
 
-| Host | Proteome size | Annotated membrane | Annotated cytoplasmic | Annotated secreted | Heuristic secreted | Heuristic membrane | Heuristic cytoplasmic |
-|---|---|---|---|---|---|---|---|
-| *B. subtilis* 168 | 4,288 | 1,208 | 571 | 217 | 139 | 1,001 | 3,148 |
-| *E. coli* K-12 | 4,403 | 1,294 | 654 | 308 | 148 | 1,023 | 3,232 |
-| *S. cerevisiae* S288C | 6,067 | 1,874 | 1,532 | 198 | 35 | 1,493 | 4,539 |
+| Host | Proteome size | Secreted | Membrane | Cytoplasmic |
+|---|---|---|---|---|
+| *B. subtilis* 168 | 4,288 | 217 (73) | 1,208 (183) | 571 (109) |
+| *E. coli* K-12 | 4,403 | 308 (69) | 1,294 (601) | 654 (133) |
+| *S. cerevisiae* S288C | 6,067 | 198 (66) | 1,874 (1,136) | 1,532 (1,113) |
 
-The heuristic works well for bacterial Sec/Tat signal peptides but misses most
-yeast secreted proteins (35 of 198 annotated): eukaryotic signal peptides are
-more variable and the strict bacterial-tuned rules are conservative there.
+Annotations without experimental evidence are still curated Swiss-Prot
+assignments (propagated by homology, ECO:0000250; sequence-model rules,
+ECO:0000255; or author statements). S. cerevisiae has markedly deeper
+experimental coverage — it is a classic model organism.
 
 ## Localization classifier (ready to use)
 
@@ -70,32 +77,29 @@ python train_classifier.py                          # train + 5-fold CV report
 python predict_localization.py path/to/structure.pdb
 ```
 
-5-fold stratified cross-validation on 1,412 UniProt-annotated proteins
-(membrane 987 / cytoplasmic 256 / secreted 169) across the three hosts:
+5-fold stratified cross-validation on 2,510 UniProt-annotated proteins
+(membrane 900 / cytoplasmic 898 / secreted 712) across the three hosts:
 
 | Class | Precision | Recall | F1 |
 |---|---|---|---|
-| Secreted | 0.66 | 0.41 | 0.51 |
-| Membrane | 0.85 | 0.91 | 0.88 |
-| Cytoplasmic | 0.75 | 0.74 | 0.74 |
-| **Accuracy** | | | **0.82** |
+| Secreted | 0.78 | 0.74 | 0.76 |
+| Membrane | 0.80 | 0.71 | 0.75 |
+| Cytoplasmic | 0.79 | 0.90 | 0.84 |
+| **Accuracy** | | | **0.79** |
 
-Top features: `largest_hydrophobic_patch_frac`, `surface_hydrophobic_frac`,
-`nterm_exposure`, `mean_plddt`, `surface_charged_frac` — the interpretable
-surface-chemistry descriptors dominate. The hard class is secreted vs
-cytoplasmic (both are soluble globular folds), consistent with the biology.
+Top features: `surface_hydrophobic_frac`, `nterm_sasa`,
+`largest_hydrophobic_patch_frac`, `surface_charged_frac`, `nterm_exposure` —
+the interpretable surface-chemistry descriptors dominate.
 
-Observed on ~1,400 annotated proteins with structures:
+Observed on the UniProt-annotated proteins with structures:
 
-- Heuristic vs UniProt annotation agreement: ~71% overall (73% B. subtilis,
-  69% E. coli, 72% S. cerevisiae). Main error mode: true signal peptides
-  missed by the strict N-region rules — SignalP fixes this.
 - Clear class differences in descriptor distributions: membrane proteins have
-  ~2x the surface hydrophobic fraction (median 0.43 vs 0.19-0.22), ~3x larger
-  contiguous hydrophobic patches, and half the surface charged fraction;
-  secreted proteins have near-fully exposed N-termini (median rel. ASA 0.78
-  vs 0.14 cytoplasmic) and higher RCO.
-- Unsupervised k-means (k=3) reaches silhouette ~0.21 on 20 descriptors —
+  ~1.8x the surface hydrophobic fraction (median 0.375 vs 0.21-0.27), ~3x
+  larger contiguous hydrophobic patches than cytoplasmic proteins (0.075 vs
+  0.027), and a lower surface charged fraction (0.27 vs 0.41); secreted
+  proteins have near-fully exposed N-termini (median rel. ASA 0.78 vs 0.40
+  cytoplasmic) and higher RCO (0.12).
+- Unsupervised k-means (k=3) reaches silhouette ~0.18 on 20 descriptors —
   separation is real but continuous, dominated by the protein-size axis.
 
 ## Learned structure embeddings (ESM-IF1)
@@ -107,38 +111,37 @@ per protein. `cluster_embeddings.py` runs the same UMAP + k-means analysis.
 ## Representation comparison (manual vs RCC vs ESM-IF1)
 
 `compare_representations.py` aligns the three feature blocks on the annotated
-subset (1,412 proteins) and evaluates each one, plus combinations, with UMAP,
+subset (2,510 proteins) and evaluates each one, plus combinations, with UMAP,
 silhouette, and a gradient-boosted classifier under 5-fold stratified CV:
 
 | Representation | Dims | Silhouette | CV accuracy | Macro F1 |
 |---|---|---|---|---|
-| Manual descriptors | 20 | 0.042 | 0.819 | 0.711 |
-| RCCs | 26 | −0.018 | 0.715 | 0.515 |
-| ESM-IF1 embeddings | 512 | −0.003 | 0.800 | 0.685 |
-| Manual + RCC | 46 | 0.018 | 0.816 | 0.707 |
-| Combined | 558 | −0.002 | **0.835** | **0.737** |
+| Manual descriptors | 20 | 0.064 | 0.788 | 0.783 |
+| RCCs | 26 | −0.003 | 0.658 | 0.656 |
+| ESM-IF1 embeddings | 512 | 0.009 | 0.778 | 0.776 |
+| Manual + RCC | 46 | 0.031 | 0.797 | 0.793 |
+| Combined | 558 | 0.011 | **0.808** | **0.804** |
 
 Figures: `representations_umap.png` (one UMAP per representation, colored by
 UniProt class) and `representations_importance.png`.
 
-Feature importance of the combined model, grouped by source: **ESM-IF1 51%,
-manual 45%, RCC 4%**. The top individual features are
-`largest_hydrophobic_patch_frac` (0.159) and `surface_hydrophobic_frac`
-(0.148), then `mean_plddt` and — notably — `rcc_5` (the class of 5
-consecutive residues in a contact clique, 0.032), the single highest-ranked
-RCC. Takeaways:
+Feature importance of the combined model, grouped by source: **manual 52%,
+ESM-IF1 45%, RCC 3%**. The top individual features are
+`surface_hydrophobic_frac` (0.133), `largest_hydrophobic_patch_frac` (0.126)
+and `nterm_sasa` (0.091); `rcc_5` (the class of 5 consecutive residues in a
+contact clique) is the highest-ranked RCC at #7. Takeaways:
 
-- Hand-crafted surface descriptors remain the strongest *interpretable*
-  signal; ESM-IF1 embeddings contribute complementary fold information and
-  push the combined model to 0.835 accuracy.
-- RCCs alone carry moderate signal (0.715 accuracy with only 26 dimensions)
-  and add a small orthogonal contribution — `rcc_5` ranks #4 overall — but
-  most of their information is redundant with the manual descriptors.
-- Unsupervised (k=3) silhouettes tell the same story: 0.21 for descriptors,
-  0.28 for ESM-IF1 embeddings. The membrane-vs-soluble axis is the dominant
-  structure in all representations; secreted vs cytoplasmic remain hard to
-  separate without supervision, which matches the biology (translocation
-  happens unfolded, so their mature folds look alike).
+- Hand-crafted surface descriptors are the strongest *interpretable* signal;
+  ESM-IF1 embeddings contribute complementary fold information and push the
+  combined model to 0.808 accuracy.
+- RCCs alone carry moderate signal (0.658 accuracy with only 26 dimensions)
+  and add a small orthogonal contribution — but most of their information is
+  redundant with the manual descriptors.
+- Unsupervised (k=3) silhouettes tell the same story: 0.18 for descriptors,
+  0.25 for ESM-IF1 embeddings. The membrane-vs-soluble axis is the dominant
+  structure in all representations; secreted vs cytoplasmic remain harder to
+  separate, which matches the biology (translocation happens unfolded, so
+  their mature folds look alike).
 
 ## Refinement (OpenMM / AMBER14)
 
@@ -170,7 +173,7 @@ the honest story for raw predictions that have *not* been pre-relaxed.
 | Stage | Module | What it does |
 |---|---|---|
 | 1. Parse | `proteome.py` | Reads UniProt-style FASTA, extracts accessions |
-| 2. Filter | `secretion.py` / `localization.py` | Rule-based signal peptide + TM helix detection (Sec / Tat / membrane) |
+| 2. Label | `annotations.py` | UniProtKB (Swiss-Prot) subcellular-location annotations → secreted / membrane / cytoplasmic, with evidence parsing (ECO codes) |
 | 3. Structure | `structures.py` | Fetches AlphaFold DB models via the EBI API (pLDDT in B-factors) |
 | 4. Describe | `descriptors.py` + `sasa.py` | 20 structural descriptors: geometry, SASA/surface chemistry, shape (pure numpy) |
 | 4b. RCC | `rcc.py` | Residue Cluster Classes: 26 local-motif frequencies from maximal cliques of the Cα contact graph (pure numpy) |
@@ -211,7 +214,7 @@ blocks, aligned per accession and usable independently or concatenated:
 | Block | Dims | Source | What it encodes |
 |---|---|---|---|
 | Manual descriptors | 20 | `descriptors.py` + `sasa.py` (pure numpy) | Global geometry (Rg, compactness, gyration-tensor shape), topology (contact order/density), surface chemistry (SASA, hydrophobic/charged surface fractions, hydrophobic patches), N-terminal exposure |
-| RCCs | 26 | `rcc.py` (pure numpy, Tomita clique enumeration) | Residue Cluster Classes — local structural motifs from the Cα contact graph (Smole et al., *Entropy* 2020, 22(4):472): all *maximal* cliques of sizes 3–6, classified by their sequence-adjacency run pattern into the 26 possible classes (integer partitions of 3, 4, 5, 6), e.g. `[2,2]` = two contacting sequence-adjacent pairs, `[3]` = three consecutive residues in a contact triangle. Stored as normalized frequencies |
+| RCCs | 26 | `rcc.py` (pure numpy, Tomita clique enumeration) | Residue Cluster Classes — local structural motifs from the Cα contact graph (Corral-Corral, Chávez & Del Rio, *Comput. Biol. Chem.* 2015, doi:10.1016/j.compbiolchem.2015.07.010; enumeration and class counts per Smole et al., *Entropy* 2020, 22(4):472): all *maximal* cliques of sizes 3–6, classified by their sequence-adjacency run pattern into the 26 possible classes (integer partitions of 3, 4, 5, 6), e.g. `[2,2]` = two contacting sequence-adjacent pairs, `[3]` = three consecutive residues in a contact triangle. Stored as normalized frequencies |
 | ESM-IF1 embeddings | 512 | `embeddings.py` (torch + fair-esm) | Mean-pooled encoder output of the ESM-IF1 inverse-folding GVP-GNN over backbone geometry — learned fold representation without hand-crafted assumptions |
 
 The three blocks measure different things: manual descriptors are *global and
@@ -230,18 +233,13 @@ algorithm; reference code: https://github.com/C3-Consensus/RCC).
 
 ## Caveats
 
-- The signal peptide filter is a transparent, dependency-free heuristic. For
-  publication-grade filtering, replace it with SignalP 6.0 output (the filter
-  step is a separate module to make this swap easy).
-- UniProt annotations used as ground truth are **not exclusively
-  experimental**: they mix evidence levels (ECO codes). Both reference
-  proteomes are ~100% reviewed (Swiss-Prot), but reviewed ≠ experimentally
-  validated — many annotations are propagated by homology (ECO:0000250) or
-  sequence-model rules (ECO:0000255). Restricting the benchmark to
-  experimental-only annotations (ECO:0000269; 365 and 803 proteins for
-  B. subtilis / E. coli) drops heuristic agreement to ~50% / ~67% — partly
-  because agreement with propagated labels measures agreement with *other
-  predictors*, not with truth.
+- The localization labels come from UniProtKB subcellular-location
+  annotations, which are **not exclusively experimental**: they mix evidence
+  levels (ECO codes). All three reference proteomes are ~100% reviewed
+  (Swiss-Prot), but reviewed ≠ experimentally validated — many annotations
+  are propagated by homology (ECO:0000250) or sequence-model rules
+  (ECO:0000255). Use `--experimental-only` to restrict to ECO:0000269
+  annotations (counts per class are in the dataset table above).
 - Folding-rate predictors from the literature (FOLD-RATE, FoldRate, K-Fold)
   were trained on small sets of mostly cytosolic two-state folders; treat
   derived metrics as features, not absolute truth.

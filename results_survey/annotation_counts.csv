@@ -1,0 +1,10 @@
+organism,proteome_size,class,annotated,experimental
+bsubtilis,4288,secreted,217,73
+bsubtilis,4288,membrane,1208,183
+bsubtilis,4288,cytoplasmic,571,109
+ecoli,4403,secreted,308,69
+ecoli,4403,membrane,1294,601
+ecoli,4403,cytoplasmic,654,133
+scerevisiae,6067,secreted,198,66
+scerevisiae,6067,membrane,1874,1136
+scerevisiae,6067,cytoplasmic,1532,1113

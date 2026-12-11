@@ -8,7 +8,6 @@ from pathlib import Path
 import pandas as pd
 
 from .descriptors import compute_descriptors
-from .localization import label_proteome
 from .proteome import parse_fasta
 from .secretion import filter_secreted
 from .structures import StructureProvider, get_default_provider
@@ -69,36 +68,45 @@ def run_pipeline(
 def run_survey(
     fasta_path: str,
     out_dir: str,
+    annotations_path: str,
     provider: StructureProvider | None = None,
     per_class: int = 300,
     seed: int = 42,
     label: str = "proteome",
+    experimental_only: bool = False,
 ) -> pd.DataFrame:
     """Compare localization classes: secreted vs membrane vs cytoplasmic.
 
-    Classifies every proteome entry, samples up to ``per_class`` proteins per
-    class (secreted proteins are kept in full if fewer than the cap), fetches
-    structures, and computes descriptors. Returns a DataFrame with a
+    Class assignment comes from UniProtKB (Swiss-Prot) subcellular-location
+    annotations with evidence information, parsed by ``annotations.py`` —
+    no sequence-based prediction is involved. Up to ``per_class`` proteins
+    per class are sampled (all proteins are kept if fewer), structures are
+    fetched, and descriptors computed. Returns a DataFrame with a
     ``localization`` column; results are written to
     ``out_dir/survey_<label>.csv``.
     """
+    from .annotations import parse_annotations  # noqa: PLC0415
+
     out = Path(out_dir)
     struct_dir = out / "structures"
     provider = provider or get_default_provider()
     rng = random.Random(seed)
 
-    classes = label_proteome(parse_fasta(fasta_path))
+    labels = parse_annotations(annotations_path,
+                               experimental_only=experimental_only)
+    records = {r.accession: r for r in parse_fasta(fasta_path) if r.accession}
+    classes: dict[str, list] = {"secreted": [], "membrane": [], "cytoplasmic": []}
+    for acc, cls in labels.items():
+        if cls in classes and acc in records:
+            classes[cls].append(records[acc])
+
     sampled: list[tuple[str, object]] = []
     for cls, recs in classes.items():
-        recs = [r for r in recs if r.accession]  # need AFDB mapping
-        if cls == "secreted" or len(recs) <= per_class:
-            pick = recs
-        else:
-            pick = rng.sample(recs, per_class)
+        pick = recs if len(recs) <= per_class else rng.sample(recs, per_class)
         sampled.extend((cls, r) for r in pick)
 
     counts = {c: len(r) for c, r in classes.items()}
-    print(f"Class sizes (full proteome): {counts}")
+    print(f"Annotated class sizes (full proteome): {counts}")
 
     rows: list[dict] = []
     for cls, rec in sampled:

@@ -29,14 +29,21 @@ def main(argv: list[str] | None = None) -> int:
 
     surv = sub.add_parser(
         "survey",
-        help="Compare localization classes (secreted/membrane/cytoplasmic).",
+        help="Compare localization classes (secreted/membrane/cytoplasmic) "
+        "using UniProtKB annotations.",
     )
     surv.add_argument("--fasta", required=True, help="Proteome FASTA.")
+    surv.add_argument("--annotations", required=True,
+                      help="UniProt TSV export with subcellular-location "
+                      "annotations (Entry, Subcellular location [CC], Keywords).")
     surv.add_argument("--out", required=True, help="Output directory.")
     surv.add_argument("--label", default="proteome", help="Label for the output CSV.")
     surv.add_argument("--per-class", type=int, default=300,
                       help="Max proteins sampled per localization class.")
     surv.add_argument("--seed", type=int, default=42, help="Sampling seed.")
+    surv.add_argument("--experimental-only", action="store_true",
+                      help="Keep only annotations with experimental evidence "
+                      "(ECO:0000269).")
 
     args = parser.parse_args(argv)
 
@@ -56,9 +63,11 @@ def main(argv: list[str] | None = None) -> int:
         df = run_survey(
             fasta_path=args.fasta,
             out_dir=args.out,
+            annotations_path=args.annotations,
             per_class=args.per_class,
             seed=args.seed,
             label=args.label,
+            experimental_only=args.experimental_only,
         )
         n_ok = int((df["status"] == "ok").sum()) if len(df) else 0
         print(f"Processed {len(df)} sampled proteins; {n_ok} with descriptors.")
